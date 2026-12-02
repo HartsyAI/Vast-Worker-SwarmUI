@@ -76,18 +76,15 @@ run() {
     exec "$@"
 }
 
-# The base image decides which Models folder to use, by one rule for every provider (see its README):
-# a volume_path in the worker config is the only place searched; otherwise the mount points given here are.
-# An instance may have a volume, mounted at /workspace. Vast Serverless cannot attach one, so there the
-# image's own baked models are used, and whatever the host happens to have at /workspace is not looked at.
-if [ -z "${SWARMUI_MODEL_ROOT:-}" ]; then
-    mounts=(/workspace)
-    if [ "$MODE" = "serverless" ]; then mounts=(); fi
-    # An invalid worker config stops the container here, with the reason. How the folder was chosen is logged.
-    root="$(run /opt/worker/venv/bin/python -m swarmui_worker.startup model_root "${mounts[@]}")"
-    if [ -n "$root" ]; then export SWARMUI_MODEL_ROOT="$root"; fi
+# The worker finds its models itself when it starts (see the base image's README): a volume_path in the
+# worker config is the only place searched, and otherwise the mount points in SWARMUI_VOLUME_MOUNTS are.
+# An instance may have a volume, at /workspace, which the image names there. Vast Serverless cannot attach
+# one, so on a serverless worker nothing is searched and the image's own baked models are used, whatever the
+# host happens to have at /workspace.
+if [ "$MODE" = "serverless" ]; then
+    export SWARMUI_VOLUME_MOUNTS=
 fi
-echo "SwarmUI worker (Vast.ai) starting in '$MODE' mode; TLS: ${SWARMUI_TLS_CERT:-off}; models: ${SWARMUI_MODEL_ROOT:-<baked into image>}"
+echo "SwarmUI worker (Vast.ai) starting in '$MODE' mode; TLS: ${SWARMUI_TLS_CERT:-off}; model volume mounts: ${SWARMUI_VOLUME_MOUNTS:-none}"
 
 case "$MODE" in
     serverless)

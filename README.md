@@ -27,7 +27,7 @@ docker push <your-dockerhub-user>/swarmui-worker-vast:1.0.0-hartsyinference-mymo
 
 It downloads each file, checks it against its sha256, and checks the finished image. In a fork with your own Docker Hub secrets, the **Bake models** workflow does the same without a local Docker. Keep the backend in the tag, as above: the image is only as good as the worker it was baked onto.
 
-With a volume in use (on an instance), baked models are not visible: SwarmUI reads one model root, and the worker logs how many baked files a volume hid.
+On an instance, a volume with a Models folder is used in place of the baked models: SwarmUI reads one model root, and the worker logs how many baked files the volume hid. A volume with no Models folder (a new, empty one) leaves the baked models in use.
 
 Model URLs are recorded in the image's build history, so never bake from a URL that carries a secret (such as a presigned link).
 
@@ -80,7 +80,7 @@ To run one by hand: rent an instance with this image in entrypoint mode (runtype
 | Variable | Default | Meaning |
 |---|---|---|
 | `WORKER_PORT` | *(template)* | The PyWorker's port. Required for serverless. |
-| `SWARMUI_WORKER_CONFIG` | *(none)* | The [worker config](https://github.com/HartsyAI/SwarmUI-Worker-Base#worker-config), one JSON object: `worker_token`, `public_port` and `volume_path`. Instances need a `worker_token`. Serverless refuses one, because each lease gets its own token. With a `volume_path`, only that path is searched for models (it can be the Models folder itself); a path with no models is reported, and no other path is used instead. Without one, an instance looks for its volume at `/workspace`, and a serverless worker uses the models baked into its image. |
+| `SWARMUI_WORKER_CONFIG` | *(none)* | The [worker config](https://github.com/HartsyAI/SwarmUI-Worker-Base#worker-config), one JSON object: `worker_token`, `public_port` and `volume_path`. Instances need a `worker_token`. Serverless refuses one, because each lease gets its own token. With a `volume_path`, only that path is searched for models (it can be the Models folder itself). If it holds no Models folder, the worker says so and uses the models in its image; it never uses another path instead. Without one, an instance looks for its volume at `/workspace`, and a serverless worker uses the models baked into its image. |
 | `SWARMUI_MODEL_ROOT` | the image's models, or `Models` on an instance's volume | The Models folder to use, exactly as given. Set it only to override the detection. SwarmUI reads one model root: with a volume in use, models baked into the image are not visible, and the worker logs how many it hid. |
 | `SWARM_MODE` | `auto` | `serverless` or `instance`. Detected from `REPORT_ADDR`, which Vast sets only for serverless workers. |
 

@@ -38,7 +38,10 @@ RUN PIP_CONSTRAINT=/build/locks/vast.txt /opt/worker/venv/bin/pip install --no-c
 
 COPY --chown=swarm:swarm src/worker.py src/lease_controller.py /opt/worker/
 COPY --chown=swarm:swarm scripts/entrypoint.sh /opt/worker/entrypoint.sh
-ENV PYTHONPATH=/opt/worker/lib:/opt/worker
+# SWARMUI_VOLUME_MOUNTS: where an instance's volume is mounted. The worker looks for its models there when the worker
+# config names no volume path. The entrypoint clears it on serverless workers, which have no volume.
+ENV PYTHONPATH=/opt/worker/lib:/opt/worker \
+    SWARMUI_VOLUME_MOUNTS=/workspace
 
 # Adds this image's layer to the build manifest the base image started (/opt/worker/build-manifest.json).
 RUN /opt/worker/venv/bin/python /build/write_manifest.py --provider vast --version "$VERSION" --revision "$REVISION" \

@@ -7,8 +7,8 @@
 # anything said about the result all name one exact image, whatever the tag points at a minute later.
 #
 # The checks need no GPU: every file in the list is in the image and is not empty (its checksum was
-# verified while it was downloaded), the image still says what it was built from, and it still starts
-# its entrypoint.
+# verified while it was downloaded), the image still says what it was built from, and the worker will
+# use the image's own models.
 set -euo pipefail
 
 from="${1:?image to bake onto}"
@@ -50,10 +50,10 @@ assert manifest["provider"] == "vast" and len(manifest["layers"]) >= 3, manifest
 print("manifest ok:", facts)
 EOF
 
-echo "== Entrypoint =="
-# An unknown mode stops the entrypoint right after it has picked the models: the baked image must say it uses its own.
-out="$(docker run --rm -e SWARM_MODE=none "$tag" 2>&1 || true)"
-echo "$out"
-grep -qF "models: <baked into image>" <<< "$out" || { echo "the baked image did not start on its own models" >&2; exit 1; }
+echo "== Models the worker will use =="
+# With no volume, the worker's search for a Models folder must come up empty, which leaves the image's own in use.
+# The folder is printed on stdout and the explanation on stderr; only the folder is the answer.
+out="$(docker run --rm --entrypoint /opt/worker/venv/bin/python "$tag" -m swarmui_worker.startup model_root)"
+[ -z "$out" ] || { echo "the baked image would take its models from '$out', not from itself" >&2; exit 1; }
 
 echo "BAKE OK: $tag (onto $from)"
