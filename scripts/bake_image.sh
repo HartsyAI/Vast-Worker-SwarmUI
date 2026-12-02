@@ -33,7 +33,7 @@ docker image ls "$tag"
 df -h /
 
 echo "== Baked files =="
-while read -r dest _ _; do
+while read -r dest _ _ || [ -n "$dest" ]; do
     case "$dest" in ''|'#'*) continue ;; esac
     docker run --rm --entrypoint /bin/sh "$tag" -c 'test -s "$1" && ls -l "$1"' sh "/opt/swarmui/Models/$dest" \
         || { echo "$dest is missing from the baked image, or empty" >&2; exit 1; }

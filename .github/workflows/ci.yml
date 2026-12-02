@@ -48,11 +48,27 @@ jobs:
       - name: Base commit
         id: base
         env:
-          PINNED: ${{ vars.BASE_IMAGE_COMFYUI }}
+          PINNED_COMFYUI: ${{ vars.BASE_IMAGE_COMFYUI }}
+          PINNED_HARTSYINFERENCE: ${{ vars.BASE_IMAGE_HARTSYINFERENCE }}
         run: |
+          set -euo pipefail
           ref="$BASE_REF"
-          if [ -n "$PINNED" ]; then
-            ref="$(skopeo inspect --override-os linux --override-arch amd64 "docker://docker.io/$PINNED" | jq -r '.Labels["org.opencontainers.image.revision"]')"
+          seen=""
+          for pinned in "$PINNED_COMFYUI" "$PINNED_HARTSYINFERENCE"; do
+            [ -n "$pinned" ] || continue
+            rev="$(skopeo inspect --override-os linux --override-arch amd64 "docker://docker.io/$pinned" | jq -r '.Labels["org.opencontainers.image.revision"] // empty')"
+            if [ -z "$rev" ]; then
+              echo "::error::$pinned has no revision label, so the tests cannot be run against the commit it was built from."
+              exit 1
+            fi
+            if [ -n "$seen" ] && [ "$seen" != "$rev" ]; then
+              echo "::error::The pinned base images were built from different commits ($seen and $rev)."
+              exit 1
+            fi
+            seen="$rev"
+          done
+          if [ -n "$seen" ]; then
+            ref="$seen"
           fi
           echo "Testing against SwarmUI-Worker-Base at $ref"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
@@ -88,7 +104,7 @@ jobs:
     env:
       LOCAL_TAG: swarmui-worker-vast:ci-${{ matrix.backend }}
       RELEASE_VERSION: ${{ inputs.release_version }}
-      PINNED_BASE: ${{ matrix.backend == 'comfyui' && vars.BASE_IMAGE_COMFYUI || vars.BASE_IMAGE_HARTSYINFERENCE }}
+      PINNED_BASE: ${{ vars[format('BASE_IMAGE_{0}', matrix.backend)] }}
       # Publishing is opt-in: set the PUBLISH_IMAGES repo variable to 'true' once the Docker Hub secrets can push to kalebbroo/.
       CAN_PUSH: ${{ vars.PUBLISH_IMAGES == 'true' && secrets.DOCKERHUB_TOKEN != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     steps:
@@ -273,7 +289,8 @@ jobs:
   # Not on pull requests: the models are tens of GB. To bake onto a pull request's image, run the Bake models workflow.
   bake:
     needs: image
-    # Whenever the image job pushed. If its digest did not arrive here, the bake fails below instead of being skipped.
+    # Only after both image legs passed: an image from a run that failed somewhere is not baked onto. If the digest
+    # did not arrive here, the bake fails below instead of baking onto something else.
     if: ${{ github.event_name != 'pull_request' && vars.PUBLISH_IMAGES == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -291,6 +308,22 @@ jobs:
           df -h /
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The baked candidate is tested and released as it is, like the image candidates; see the same guard in the image job.
+      - name: Refuse to replace this commit's baked release candidate
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          baked="docker://docker.io/kalebbroo/swarmui-worker-vast:$FROM_TAG-krea2-turbo"
+          if info="$(skopeo inspect --override-os linux --override-arch amd64 "$baked" 2> inspect.err)"; then
+            built_from="$(jq -r '.Labels["org.opencontainers.image.revision"] // ""' <<< "$info")"
+            if [ "$built_from" = "$GITHUB_SHA" ]; then
+              echo "::error::The baked candidate for this version already exists for this commit, and may be under test. Make the change you need on main and build a candidate from the new commit."
+              exit 1
+            fi
+          elif ! grep -qi "manifest unknown" inspect.err; then
+            echo "::error::Could not tell whether the baked candidate already exists: $(cat inspect.err)"
+            exit 1
+          fi
 
       - name: Bake Krea 2 Turbo
         run: |

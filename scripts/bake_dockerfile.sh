@@ -10,9 +10,11 @@ from="$2"
 echo "FROM $from"
 echo "USER swarm"
 count=0
-while read -r dest sha url; do
+while read -r dest sha url || [ -n "$dest" ]; do
     case "$dest" in ''|'#'*) continue ;; esac
-    if [ -z "$url" ] || ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || [[ "$dest" == /* || "$dest" == *..* ]]; then
+    url="${url%$'\r'}"  # a list saved with Windows line endings
+    # The line is written into a double-quoted RUN, so what may appear in it is limited to plain characters.
+    if ! [[ "$url" =~ ^https://[A-Za-z0-9._~/%?=\&+:@-]+$ ]] || ! [[ "$sha" =~ ^[0-9a-f]{64}$ ]]         || ! [[ "$dest" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$dest" == /* || "$dest" == *..* ]]; then
         echo "Bad line in $list: $dest $sha $url" >&2
         exit 1
     fi

@@ -31,8 +31,13 @@ class FakeSupervisor:
         self.began = 0
         self.ended = 0
         self.backends = FakeBackends()
+        self.checks = 0
+        self.then: list[FakeBackends] = []
 
     async def check_backends(self) -> FakeBackends:
+        self.checks += 1
+        if self.then:
+            self.backends = self.then.pop(0)
         return self.backends
 
     def state_report(self) -> dict:
@@ -45,6 +50,9 @@ class FakeSupervisor:
 
     async def end_lease(self) -> None:
         self.ended += 1
+
+
+lc.BACKEND_RECHECK_SECONDS = 0.0
 
 
 def make(live: set[str] | None = None):
@@ -115,6 +123,24 @@ def test_a_worker_whose_backend_failed_refuses_a_new_lease_and_says_why():
             sup.backends = FakeBackends("loading")
             r = await (await c.post("/lease", json={"session_id": "s1"})).json()
             assert r["success"] and r["backends"]["status"] == "loading" and sup.began == 1
+        finally:
+            await c.close()
+    run(body())
+
+
+def test_one_errored_reading_is_checked_again_before_refusing():
+    async def body():
+        sup, ctrl, _ = make()
+        c = await client_for(ctrl)
+        try:
+            # A backend that is restarting reads as errored for a moment; the lease should not be lost to it.
+            sup.then = [FakeBackends("errored", "restarting"), FakeBackends("running")]
+            r = await (await c.post("/lease", json={"session_id": "s1"})).json()
+            assert r["success"] and r["backends"]["status"] == "running" and sup.checks == 2
+            await c.post("/lease/end", json={"session_id": "s1"})
+            sup.then = [FakeBackends("errored", "a"), FakeBackends("errored", "b")]
+            refused = await c.post("/lease", json={"session_id": "s2"})
+            assert refused.status == 503 and (await refused.json())["error"].endswith(": b")
         finally:
             await c.close()
     run(body())

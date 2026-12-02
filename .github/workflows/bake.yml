@@ -49,8 +49,8 @@ jobs:
       # A tag given by hand must not be able to replace a release, an edge image or a release candidate.
       - name: Check the tag
         run: |
-          if ! [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$TAG" =~ ^([0-9]|edge-|rc-) ]]; then
-            echo "::error::'$TAG' is not a tag this workflow may push. Release, edge and rc tags are published by CI and the Release workflow only."
+          if ! [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$TAG" =~ ^([0-9]|edge-|rc-|pr-) ]]; then
+            echo "::error::'$TAG' is not a tag this workflow may push. Release, edge, rc and pr tags are published by CI and the Release workflow only."
             exit 1
           fi
 

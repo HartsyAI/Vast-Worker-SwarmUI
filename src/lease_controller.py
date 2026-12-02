@@ -29,6 +29,9 @@ from aiohttp import web
 
 log = logging.getLogger("vast_worker.lease")
 
+BACKEND_RECHECK_SECONDS = 2.0
+"""How long a new lease waits before believing a backend that just read as errored."""
+
 PROTOCOL_VERSION = 2
 # The benchmark takes BENCH_SECONDS at workload BENCH_WORKLOAD, so the SDK measures a capacity of
 # BENCH_WORKLOAD / BENCH_SECONDS per second. A session opened with cost SESSION_COST therefore reads
@@ -98,6 +101,10 @@ class LeaseController:
             # a new lease with the reason. A backend that is still loading is fine: the client waits for it.
             # A lease that is already open is not taken away over this.
             backends = await self._supervisor.check_backends()
+            if self._session_id is None and backends.status == "errored":
+                # One errored reading can be a backend restarting; the worker's own start-up wants two in a row too.
+                await asyncio.sleep(BACKEND_RECHECK_SECONDS)
+                backends = await self._supervisor.check_backends()
             if self._session_id is None and backends.status in ("errored", "none"):
                 reason = (f": {backends.error}" if backends.error else ". The worker's log has the reason.") \
                     if backends.status == "errored" else ": its SwarmUI has no backend."
