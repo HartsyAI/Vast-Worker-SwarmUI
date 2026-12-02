@@ -2,9 +2,10 @@
 # CPU smoke test for a built Vast worker image. Usage: tests/smoke/smoke.sh <image>
 # Vast's control plane is not reachable from CI, so this covers everything that can be checked
 # offline:
-#   1. The entrypoint uses the worker config's volume_path, and stops on an invalid config.
+#   1. The entrypoint picks the models by the worker config's volume_path, and stops on an invalid config.
 #   2. Instance mode serves the gateway over TLS from /etc/instance.crt and enforces the token.
-#   3. Serverless mode refuses to start outside Vast, and refuses UNSECURED.
+#   3. Serverless mode refuses to start outside Vast, refuses UNSECURED, and uses the image's own models
+#      whatever the host has at /workspace.
 #   4. The PyWorker wiring builds inside the image against the pinned vastai SDK.
 set -euo pipefail
 
@@ -19,7 +20,9 @@ fail() {
     exit 1
 }
 cleanup() {
-    docker logs "$NAME" >> "$LOG" 2>&1 || true
+    if docker inspect "$NAME" > /dev/null 2>&1; then
+        docker logs "$NAME" >> "$LOG" 2>&1 || true
+    fi
     docker rm -f "$NAME" > /dev/null 2>&1 || true
     rm -rf "$WORK"
 }
@@ -27,10 +30,27 @@ trap cleanup EXIT
 
 echo "== Worker config in the entrypoint =="
 # An unknown mode stops the entrypoint right after it has picked the models.
-out="$(docker run --rm --tmpfs /data/Models -e SWARM_MODE=none -e SWARMUI_WORKER_CONFIG='{"volume_path":"/data"}' "$IMAGE" 2>&1 || true)"
+entrypoint() {
+    # entrypoint <worker config JSON> [docker run options...]: the entrypoint's output for that config.
+    local config="$1"
+    shift
+    docker run --rm "$@" -e SWARM_MODE=none -e SWARMUI_WORKER_CONFIG="$config" "$IMAGE" 2>&1 || true
+}
+out="$(entrypoint '{"volume_path":"/data"}' --tmpfs /data/Models)"
 echo "$out" >> "$LOG"
 grep -qF "models: /data/Models" <<< "$out" || fail "the entrypoint did not use the config's volume_path"
-out="$(docker run --rm -e SWARM_MODE=none -e SWARMUI_WORKER_CONFIG='{"unknown":1}' "$IMAGE" 2>&1 || true)"
+out="$(entrypoint '{"volume_path":"/data/Models"}' --tmpfs /data/Models)"
+echo "$out" >> "$LOG"
+grep -qF "models: /data/Models" <<< "$out" || fail "a volume_path that is the Models folder itself was not used as it is"
+# A configured path with no models is used and reported. The image must not go and find another one.
+out="$(entrypoint '{"volume_path":"/data"}' --tmpfs /data --tmpfs /workspace/Models)"
+echo "$out" >> "$LOG"
+grep -qF "models: /data" <<< "$out" || fail "a configured volume path with no Models folder was replaced by another path"
+grep -qF "holds no Models folder" <<< "$out" || fail "a configured volume path with no Models folder was not reported"
+out="$(entrypoint '{}' --tmpfs /workspace/Models)"
+echo "$out" >> "$LOG"
+grep -qF "models: /workspace/Models" <<< "$out" || fail "an instance's /workspace volume was not searched when no volume path is configured"
+out="$(entrypoint '{"unknown":1}')"
 echo "$out" >> "$LOG"
 grep -qF "Invalid configuration: SWARMUI_WORKER_CONFIG" <<< "$out" || fail "an invalid config was not reported"
 grep -qF "starting in" <<< "$out" && fail "the entrypoint carried on with an invalid config"
@@ -69,8 +89,11 @@ echo "$out" >> "$LOG"
 [ $code -ne 0 ] && echo "$out" | grep -q "without TLS" || fail "serverless mode started without TLS (exit $code)"
 # Writable, like on Vast, so the entrypoint can grant the PyWorker access to the key.
 TLS_MOUNTS=(-v "$WORK/instance.crt:/etc/instance.crt" -v "$WORK/instance.key:/etc/instance.key")
-docker run --rm "${TLS_MOUNTS[@]}" -e SWARM_MODE=serverless "$IMAGE" >> "$LOG" 2>&1
-[ $? -eq 2 ] || fail "serverless mode started without Vast's environment"
+# The host has models at /workspace here. Vast Serverless cannot attach a volume, so they are not this worker's.
+out="$(docker run --rm "${TLS_MOUNTS[@]}" --tmpfs /workspace/Models -e SWARM_MODE=serverless "$IMAGE" 2>&1)"; code=$?
+echo "$out" >> "$LOG"
+[ $code -eq 2 ] || fail "serverless mode started without Vast's environment"
+grep -qF "models: <baked into image>" <<< "$out" || fail "a serverless worker took its models from the host's /workspace"
 docker run --rm "${TLS_MOUNTS[@]}" -e SWARM_MODE=serverless -e UNSECURED=true -e PUBLIC_IPADDR=1.2.3.4 -e WORKER_PORT=8000 \
     -e VAST_TCP_PORT_8000=40000 -e VAST_TCP_PORT_7801=40001 -e CONTAINER_ID=1 -e REPORT_ADDR=http://127.0.0.1:1 "$IMAGE" >> "$LOG" 2>&1
 [ $? -eq 2 ] || fail "serverless mode started with UNSECURED=true"

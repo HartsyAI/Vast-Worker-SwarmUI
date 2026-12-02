@@ -6,9 +6,10 @@ payload to a local model server at the same route. This is that server. It maps 
 a worker lease:
 
 - `POST /lease` with `{"session_id": ...}` opens the lease on first call and returns the worker's
-  address and token. Later calls with the same session return the same lease. Each call made
-  through the PyWorker with the session id also extends Vast's session TTL, so this doubles as the
-  client's renewal call.
+  address and token, with the state of its models and backends. Later calls with the same session
+  return the same lease. Each call made through the PyWorker with the session id also extends Vast's
+  session TTL, so this doubles as the client's renewal call. A worker whose backend failed to start
+  refuses to open a lease, with the reason.
 - `POST /lease/end` is the session's `on_close_route`. Vast's SDK calls it when the session ends
   (explicit `/session/end`, or TTL expiry). The lease's token is revoked at once.
 - `POST /bench` is the capacity benchmark. It takes a fixed time, so that measured capacity equals
@@ -42,6 +43,8 @@ class LeaseSupervisor(Protocol):
 
     async def begin_lease(self) -> Any: ...
     async def end_lease(self) -> None: ...
+    async def check_backends(self) -> Any: ...
+    def state_report(self) -> dict[str, Any]: ...
 
 
 class LeaseController:
@@ -90,6 +93,16 @@ class LeaseController:
                 # so the old session is gone even if its on_close callback never arrived.
                 log.warning("New session arrived before the previous lease was closed; closing it now")
                 await self._close_locked()
+            # SwarmUI answering says nothing about its backends. A worker whose backend failed to start (a GPU
+            # driver it cannot use, say) would take the session and then fail every generation, so it refuses
+            # a new lease with the reason. A backend that is still loading is fine: the client waits for it.
+            # A lease that is already open is not taken away over this.
+            backends = await self._supervisor.check_backends()
+            if self._session_id is None and backends.status in ("errored", "none"):
+                reason = (f": {backends.error}" if backends.error else ". The worker's log has the reason.") \
+                    if backends.status == "errored" else ": its SwarmUI has no backend."
+                return web.json_response({"success": False, "error": f"This worker's SwarmUI backend failed to start{reason}",
+                                          "error_id": "backend_failed"}, status=503)
             if self._session_id is None:
                 lease = await self._supervisor.begin_lease()
                 self._session_id = session_id
@@ -102,6 +115,9 @@ class LeaseController:
                 "worker_id": self._worker_id,
                 "protocol": PROTOCOL_VERSION,
                 "idle_seconds": self._idle_seconds,
+                # What the worker can do: "models" (where they come from, how many) and "backends" (their state).
+                # The same object from every provider's worker; see SwarmUI-Worker-Base.
+                **self._supervisor.state_report(),
             })
 
     async def _end(self, request: web.Request) -> web.Response:

@@ -20,10 +20,24 @@ class FakeLease:
     lease_number: int
 
 
+@dataclass
+class FakeBackends:
+    status: str = "running"
+    error: str = ""
+
+
 class FakeSupervisor:
     def __init__(self) -> None:
         self.began = 0
         self.ended = 0
+        self.backends = FakeBackends()
+
+    async def check_backends(self) -> FakeBackends:
+        return self.backends
+
+    def state_report(self) -> dict:
+        return {"models": {"status": "ready", "root": "", "files": 3, "hidden_baked_files": 0, "detail": ""},
+                "backends": {"status": self.backends.status, "backends": [], "error": self.backends.error}}
 
     async def begin_lease(self) -> FakeLease:
         self.began += 1
@@ -65,6 +79,60 @@ def test_lease_opens_once_per_session_and_is_idempotent():
             assert r1["success"] and r1["token"] == r2["token"]
             assert r1["public_url"] == "https://1.2.3.4:40000" and r1["protocol"] == lc.PROTOCOL_VERSION
             assert sup.began == 1 and sup.ended == 0
+        finally:
+            await c.close()
+    run(body())
+
+
+def test_lease_reports_the_workers_models_and_backends():
+    async def body():
+        _, ctrl, _ = make()
+        c = await client_for(ctrl)
+        try:
+            r = await (await c.post("/lease", json={"session_id": "s1"})).json()
+            assert r["models"]["status"] == "ready" and r["models"]["files"] == 3
+            assert r["backends"]["status"] == "running"
+        finally:
+            await c.close()
+    run(body())
+
+
+def test_a_worker_whose_backend_failed_refuses_a_new_lease_and_says_why():
+    async def body():
+        sup, ctrl, _ = make()
+        sup.backends = FakeBackends("errored", "CUDA driver 550 is older than the required 580")
+        c = await client_for(ctrl)
+        try:
+            r = await c.post("/lease", json={"session_id": "s1"})
+            assert r.status == 503
+            assert await r.json() == {"success": False, "error_id": "backend_failed",
+                                      "error": "This worker's SwarmUI backend failed to start: CUDA driver 550 is older than the required 580"}
+            assert sup.began == 0 and ctrl.session_id is None
+            sup.backends = FakeBackends("none")
+            r = await c.post("/lease", json={"session_id": "s1"})
+            assert r.status == 503 and "has no backend" in (await r.json())["error"]
+            # Still loading is not a failure: the client waits for the backend.
+            sup.backends = FakeBackends("loading")
+            r = await (await c.post("/lease", json={"session_id": "s1"})).json()
+            assert r["success"] and r["backends"]["status"] == "loading" and sup.began == 1
+        finally:
+            await c.close()
+    run(body())
+
+
+def test_an_open_lease_is_not_taken_away_when_a_backend_fails_later():
+    async def body():
+        sup, ctrl, _ = make()
+        c = await client_for(ctrl)
+        try:
+            first = await (await c.post("/lease", json={"session_id": "s1"})).json()
+            sup.backends = FakeBackends("errored", "out of memory")
+            again = await c.post("/lease", json={"session_id": "s1"})
+            body = await again.json()
+            # The renewal still works and still returns the same token; the state tells the client what happened.
+            assert again.status == 200 and body["token"] == first["token"]
+            assert body["backends"] == {"status": "errored", "backends": [], "error": "out of memory"}
+            assert sup.ended == 0
         finally:
             await c.close()
     run(body())

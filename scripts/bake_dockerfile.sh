@@ -3,6 +3,7 @@
 # download in parallel. Each file is checked against its sha256 at build time.
 #   scripts/bake_dockerfile.sh bake/krea2-turbo.txt kalebbroo/swarmui-worker-vast:1.0.0-hartsyinference > Dockerfile.bake
 #   docker build -f Dockerfile.bake -t you/swarmui-worker-vast:1.0.0-hartsyinference-krea2-turbo .
+# The baked image's build manifest (/opt/worker/build-manifest.json) gains a layer naming the bake list.
 set -euo pipefail
 list="$1"
 from="$2"
@@ -25,5 +26,11 @@ if [ "$count" = 0 ]; then
     echo "$list lists no models" >&2
     exit 1
 fi
+name="$(basename "$list" .txt)"
+if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || ! [[ "$from" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]]; then
+    echo "Bad bake list name '$name' or image '$from'" >&2
+    exit 1
+fi
+echo "RUN /opt/worker/venv/bin/python /build/write_manifest.py --provider vast --set \"bake=$name\" --set \"baked_onto=$from\""
 # The worker's entrypoint starts as root (see Dockerfile).
 echo "USER root"
