@@ -11,6 +11,7 @@ echo "FROM $from"
 echo "USER swarm"
 count=0
 while read -r dest sha url || [ -n "$dest" ]; do
+    dest="${dest%$'\r'}"  # a blank line in a list with Windows line endings is a lone CR
     case "$dest" in ''|'#'*) continue ;; esac
     url="${url%$'\r'}"  # a list saved with Windows line endings
     # The line is written into a double-quoted RUN, so what may appear in it is limited to plain characters.

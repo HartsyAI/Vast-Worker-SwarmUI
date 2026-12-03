@@ -133,6 +133,8 @@ A release is a tested image given its release tags. Nothing is built for it.
 
 The Release workflow stops if there is no candidate, if the candidate was built from a different commit than the tag, or if the release tag already exists. The CI workflow cannot publish a release tag at all.
 
+If the Krea 2 bake fails after the candidates were pushed, use **Re-run failed jobs** on that run. **Re-run all jobs** is refused, because it would replace the candidates already pushed; the bake workflow cannot push `rc-` tags either.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

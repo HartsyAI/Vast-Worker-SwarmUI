@@ -17,7 +17,7 @@ on:
         description: Bake list name (bake/<name>.txt)
         default: krea2-turbo
       tag:
-        description: Tag to push the result under, in kalebbroo/swarmui-worker-vast (for example pr-9-hartsyinference-krea2-turbo)
+        description: Tag to push the result under, in kalebbroo/swarmui-worker-vast (for example test-krea2-turbo; release, edge, rc and pr tags are CI's)
         required: true
 
 permissions:
