@@ -6,7 +6,9 @@ It is built on [SwarmUI-Worker-Base](https://github.com/HartsyAI/SwarmUI-Worker-
 
 ## Images
 
-`kalebbroo/swarmui-worker-vast:<version>-<backend>` on Docker Hub. The backend is `hartsyinference` (recommended for Vast: a small image and a fast cold start) or `comfyui`. Pin a release version in production.
+`kalebbroo/swarmui-worker-vast:<version>-<backend>` on Docker Hub. The backend is `hartsyinference` (recommended for Vast: a small image and a fast cold start) or `comfyui`. Pin a release version in production: a release is never rebuilt or replaced. `edge-<backend>` tracks `main`, `pr-<number>-<backend>` is a pull request's build and `rc-<version>-<backend>` is a release candidate; those three move, and are not for production.
+
+**Extensions and custom nodes.** These images hold SwarmUI and one backend, with no SwarmUI extensions or ComfyUI custom nodes of your own. A worker ignores the settings of an extension it does not have, so the image generates without them and says nothing.
 
 **Vast Serverless cannot attach a volume, so a serverless worker needs its model inside the image.** Ready-made images with a model baked in:
 
@@ -14,12 +16,18 @@ It is built on [SwarmUI-Worker-Base](https://github.com/HartsyAI/SwarmUI-Worker-
 |---|---|---|
 | `kalebbroo/swarmui-worker-vast:<version>-hartsyinference-krea2-turbo` | [Krea 2 Turbo](https://hartsy.ai/Home?type=models&id=d3ff7c46-7f17-48db-bf1e-14fb613872ba) (fp8) with its Qwen3-VL 4B text encoder and Qwen-Image VAE | 8 steps, CFG 1, 1024x1024. About 18 GB of models: use a GPU with 24 GB VRAM and a 60 GB container disk. |
 
-To bake other models, add a list to `bake/` (one `<path under Models>  <sha256>  <url>` line per file) and run the **Bake models** workflow, or build locally:
+That image is baked by CI onto the hartsyinference image of the same build, by digest, so it is always the same worker with the model added.
+
+To bake other models, add a list to `bake/` (one `<path under Models>  <sha256>  <url>` line per file), named for what it holds, for example `bake/mymodel.txt`. Then, on any computer with Docker:
 
 ```bash
-scripts/bake_dockerfile.sh bake/krea2-turbo.txt kalebbroo/swarmui-worker-vast:1.0.0-hartsyinference > Dockerfile.bake
-docker build -f Dockerfile.bake -t <your-dockerhub-user>/swarmui-worker-vast:1.0.0-mymodel .
+bash scripts/bake_image.sh kalebbroo/swarmui-worker-vast:1.0.0-hartsyinference mymodel <your-dockerhub-user>/swarmui-worker-vast:1.0.0-hartsyinference-mymodel
+docker push <your-dockerhub-user>/swarmui-worker-vast:1.0.0-hartsyinference-mymodel
 ```
+
+It downloads each file, checks it against its sha256, and checks the finished image. In a fork with your own Docker Hub secrets, the **Bake models** workflow does the same without a local Docker. Keep the backend in the tag, as above: the image is only as good as the worker it was baked onto.
+
+On an instance, a volume with a Models folder is used in place of the baked models: SwarmUI reads one model root, and the worker logs how many baked files the volume hid. A volume with no Models folder (a new, empty one) leaves the baked models in use.
 
 Model URLs are recorded in the image's build history, so never bake from a URL that carries a secret (such as a presigned link).
 
@@ -38,7 +46,7 @@ For Vast Instances (rented machines), the published image works as is: attach a 
 
 ## Serverless setup
 
-1. **Image:** a baked image from the table above, or your own (see above).
+1. **Image:** a baked image from the table above, or your own (see above). A serverless worker uses only the models inside its image.
 2. **Template** ([Templates, New](https://cloud.vast.ai/templates/)):
 
    | Setting | Value |
@@ -72,18 +80,18 @@ To run one by hand: rent an instance with this image in entrypoint mode (runtype
 | Variable | Default | Meaning |
 |---|---|---|
 | `WORKER_PORT` | *(template)* | The PyWorker's port. Required for serverless. |
-| `SWARMUI_WORKER_CONFIG` | *(none)* | The [worker config](https://github.com/HartsyAI/SwarmUI-Worker-Base#worker-config), one JSON object: `worker_token`, `public_port` and `volume_path`. Instances need a `worker_token`. Serverless refuses one, because each lease gets its own token. Without `volume_path`, the volume is looked for at `/workspace`. |
-| `SWARMUI_MODEL_ROOT` | the image's models, or `Models` on an instance's volume | Where the models are. |
+| `SWARMUI_WORKER_CONFIG` | *(none)* | The [worker config](https://github.com/HartsyAI/SwarmUI-Worker-Base#worker-config), one JSON object: `worker_token`, `public_port` and `volume_path`. Instances need a `worker_token`. Serverless refuses one, because each lease gets its own token. With a `volume_path`, only that path is searched for models (it can be the Models folder itself). If it holds no Models folder, the worker says so and uses the models in its image; it never uses another path instead. Without one, an instance looks for its volume at `/workspace`, and a serverless worker uses the models baked into its image. |
+| `SWARMUI_MODEL_ROOT` | the image's models, or `Models` on an instance's volume | The Models folder to use, exactly as given. Set it only to override the detection. SwarmUI reads one model root: with a volume in use, models baked into the image are not visible, and the worker logs how many it hid. |
 | `SWARM_MODE` | `auto` | `serverless` or `instance`. Detected from `REPORT_ADDR`, which Vast sets only for serverless workers. |
 
-The base image's full list is in the [SwarmUI-Worker-Base README](https://github.com/HartsyAI/SwarmUI-Worker-Base#configuration). On Vast Serverless the session's lifetime decides when a worker is released, so the base's idle and lease-length settings apply to instances only.
+The base image's full list is in the [SwarmUI-Worker-Base README](https://github.com/HartsyAI/SwarmUI-Worker-Base#configuration). Its idle and lease-length settings do nothing here. On Vast Serverless the session's lifetime decides when a worker is released. An instance runs until it is stopped: nothing in the image shuts it down when idle (the Cloud Backends extension stops the instances it starts).
 
 ## Protocol
 
 The Cloud Backends extension is the intended client. For reference, with Vast's `vastai` client SDK:
 
 1. `start_endpoint_session(endpoint, cost=100, lifetime=<idle seconds>, on_close_route="/lease/end")`
-2. `POST /lease` through the session, with payload `{"session_id": <id>}`. It returns `{"success": true, "public_url", "token", "worker_id", "protocol": 2, "idle_seconds"}`.
+2. `POST /lease` through the session, with payload `{"session_id": <id>}`. It returns `{"success": true, "public_url", "token", "worker_id", "protocol": 2, "idle_seconds", "models": {...}, "backends": {...}}`. `models` and `backends` say what the worker can do, in the [same shape from every provider's worker](https://github.com/HartsyAI/SwarmUI-Worker-Base#building-a-provider-image): where the models come from and how many there are, and whether the backends are `running` or still `loading`. A worker whose backend failed to start refuses to open a lease: HTTP 503 with `{"success": false, "error_id": "backend_failed", "error": ...}`, carrying SwarmUI's own error where there is one (a GPU driver the backend cannot use, for example).
 3. Use SwarmUI at `public_url` with `Authorization: Bearer <token>`.
 4. While in use, renew by repeating step 2, but only when the session's remaining time is below about half a lifetime (read it with `/session/get`; the extension renews below half a lifetime plus 15 seconds). Each call *adds* a full lifetime, so renewing on a timer would keep the worker alive long after you stop.
 5. Stop renewing, or call `/session/end`, to release the worker.
@@ -93,12 +101,39 @@ The Cloud Backends extension is the intended client. For reference, with Vast's 
 ```bash
 git clone https://github.com/HartsyAI/SwarmUI-Worker-Base ../SwarmUI-Worker-Base
 PYTHONPATH=../SwarmUI-Worker-Base/src python -m pytest tests
+# On the released base image:
 docker build --build-arg BACKEND=hartsyinference -t swarmui-worker-vast:local .
-# To build on unreleased base changes instead (CI does this for edge and PR images):
-docker build --build-arg BACKEND=hartsyinference -t kalebbroo/swarmui-worker-base:source-hartsyinference ../SwarmUI-Worker-Base
-docker build --build-arg BACKEND=hartsyinference --build-arg BASE_VERSION=source -t swarmui-worker-vast:local .
+# On unreleased base changes instead:
+docker build --build-arg BACKEND=hartsyinference -t swarmui-worker-base:local-hartsyinference ../SwarmUI-Worker-Base
+docker build --build-arg BASE=swarmui-worker-base:local-hartsyinference -t swarmui-worker-vast:local .
 bash tests/smoke/smoke.sh swarmui-worker-vast:local
 ```
+
+`locks/vast.txt` lists every Python package in the worker's venv at an exact version: the base image's and the Vast SDK's. CI fails when the built image differs from it, and uploads what it found as the `locks-<backend>` artifact, which is the file's new contents.
+
+What an image was built from, down to every Python package and the bake list, is in the image:
+
+```bash
+docker run --rm --entrypoint cat kalebbroo/swarmui-worker-vast:1.0.0-hartsyinference /opt/worker/build-manifest.json
+```
+
+### Which base image CI builds on
+
+- **By default** CI builds the base image from source, from the branch in the `BASE_REF` repo variable (`main`).
+- **To build on one exact base image**, set the repo variables `BASE_IMAGE_COMFYUI` and `BASE_IMAGE_HARTSYINFERENCE` to that image by digest, for example `kalebbroo/swarmui-worker-base@sha256:...`. Use this to test against a base pull request's image, and for release candidates, which must be built on base release candidates.
+
+## Releasing
+
+A release is a tested image given its release tags. Nothing is built for it.
+
+1. Set `BASE_IMAGE_COMFYUI` and `BASE_IMAGE_HARTSYINFERENCE` to the base release (or release candidate) to build on, by digest.
+2. From `main`, run the **CI** workflow by hand with the release version, for example `1.0.0`. It builds, tests and pushes `rc-1.0.0-<backend>`, then bakes Krea 2 Turbo onto the hartsyinference candidate it just pushed and pushes `rc-1.0.0-hartsyinference-krea2-turbo`.
+3. Test those images on real GPUs.
+4. Tag the commit they were built from `v1.0.0` and push the tag. The **Release** workflow copies each candidate, by digest, to `1.0.0-<name>` and `1.0-<name>`.
+
+The Release workflow stops if there is no candidate, if the candidate was built from a different commit than the tag, or if the release tag already exists. The CI workflow cannot publish a release tag at all.
+
+If the Krea 2 bake fails after the candidates were pushed, use **Re-run failed jobs** on that run. **Re-run all jobs** is refused, because it would replace the candidates already pushed; the bake workflow cannot push `rc-` tags either.
 
 ## License
 

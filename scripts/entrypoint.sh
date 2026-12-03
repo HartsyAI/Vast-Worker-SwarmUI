@@ -76,15 +76,15 @@ run() {
     exec "$@"
 }
 
-# Instances may have a volume (Vast serverless cannot); use its models if it has any.
-if [ -z "${SWARMUI_MODEL_ROOT:-}" ]; then
-    # An invalid worker config stops the container here, with the reason.
-    volume="$(run /opt/worker/venv/bin/python -m swarmui_worker.startup volume_path)"
-    for candidate in "${volume:-/workspace}/SwarmUI/Models" "${volume:-/workspace}/Models"; do
-        if [ -d "$candidate" ]; then export SWARMUI_MODEL_ROOT="$candidate"; break; fi
-    done
+# The worker finds its models itself when it starts (see the base image's README): a volume_path in the
+# worker config is the only place searched, and otherwise the mount points in SWARMUI_VOLUME_MOUNTS are.
+# An instance may have a volume, at /workspace, which the image names there. Vast Serverless cannot attach
+# one, so on a serverless worker nothing is searched and the image's own baked models are used, whatever the
+# host happens to have at /workspace.
+if [ "$MODE" = "serverless" ]; then
+    export SWARMUI_VOLUME_MOUNTS=
 fi
-echo "SwarmUI worker (Vast.ai) starting in '$MODE' mode; TLS: ${SWARMUI_TLS_CERT:-off}; models: ${SWARMUI_MODEL_ROOT:-<baked into image>}"
+echo "SwarmUI worker (Vast.ai) starting in '$MODE' mode; TLS: ${SWARMUI_TLS_CERT:-off}; model volume mounts: ${SWARMUI_VOLUME_MOUNTS:-none}"
 
 case "$MODE" in
     serverless)
