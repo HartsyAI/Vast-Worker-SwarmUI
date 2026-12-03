@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prints a Dockerfile that adds the models in a bake list to a published worker image, one layer per model so they
-# download in parallel. Each file is checked against its sha256 at build time.
+# Prints a Dockerfile that adds the models in a bake list to a published worker image, one layer per model, so a
+# client can pull them in parallel. Each file is checked against its sha256 at build time.
 #   scripts/bake_dockerfile.sh bake/krea2-turbo.txt kalebbroo/swarmui-worker-vast:1.0.0-hartsyinference > Dockerfile.bake
 #   docker build -f Dockerfile.bake -t you/swarmui-worker-vast:1.0.0-hartsyinference-krea2-turbo .
 # The baked image's build manifest (/opt/worker/build-manifest.json) gains a layer naming the bake list.
